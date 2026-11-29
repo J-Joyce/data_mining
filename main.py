@@ -14,6 +14,7 @@ class Node:
         self.past_mutations = past_mutations
         self.samples = []
         self.samples_name = []
+        self.cancer_proportion = 0.0
 
     # adding child
     def add_child(self, child_node):
@@ -169,6 +170,8 @@ def cal_H(df, group, past_mutations, mutations = []):
     gains = gains.sort_values(ascending = False)
 
     # print(gains.head(10))
+    if gains.empty or gains.isna().all():
+        return None
     return gains.idxmax()
 
 # calcualte the H(t) value
@@ -338,6 +341,8 @@ def H_build_tree(df, node, group, level):
             node.leaf_lable = "cancer"
         else:
             node.leaf_lable = "not cancer"
+        # finding the proportion of cancer to non cancer
+        node.cancer_proportion = total_C_samples / len(group)
         return node
     
     # finding the top mutation
@@ -374,9 +379,15 @@ def H_build_tree(df, node, group, level):
 # build a tree using H as the spilt but also using random forest classifier
 # return tree
 def forest_build_tree(df, node, samples_loc, level):
+    
+    # getting the random mutations to split from
+    mutations = random_mut(df)
+    
+    unused_mutations = [mutation for mutation in mutations if mutation not in node.past_mutations]
+    
     # checking to make sure not splitting an empty group
     # also returning if reached the wanted hight of the tree
-    if level == 0 or len(samples_loc) <= 1:
+    if level == 0 or len(samples_loc) <= 1 or len(unused_mutations) <= 0:
         samples = df.loc[samples_loc] # getting all samples in the group
         total_C_samples = samples.iloc[:,0].astype(str).str.startswith("C").sum() # getting the total number of caner sample in the node
         if total_C_samples >= len(samples_loc) - total_C_samples: # if there are more cancer samples then label node cancer
@@ -384,8 +395,7 @@ def forest_build_tree(df, node, samples_loc, level):
         else:
             node.leaf_lable = "not cancer"
         return node
-    # getting the random mutations to split from
-    mutations = random_mut(df)
+
     top_mutation = cal_H(df, samples_loc, node.past_mutations, mutations)
     # keeping track of what mutation was used for split
     node.split = top_mutation
@@ -427,7 +437,7 @@ def boot_strap_data(df):
 def random_mut(df):
     # calcualte the sqrt
     num_mut = len(df.columns)
-    sqrt_mut = int(math.sqrt(num_mut))
+    sqrt_mut = int(math.sqrt(num_mut))    
     # get list of all mutation and shuffle
     mutations = list(df.columns)
     random.shuffle(mutations)
@@ -609,7 +619,8 @@ def vote(df, sample, node):
         return vote(df, sample, node.children[0])
     else:
         return vote(df, sample, node.children[1])
-  
+
+
 # calculate the stats of the forest
 # return the stats of the forest
 def forest_stats(df, forest, oob, print_vote = False):
@@ -658,22 +669,22 @@ def tree_stats(forest):
     # adding up how many times each mutation was used
     for tree in forest:
         root_mutation[tree.split] = root_mutation.get(tree.split, 0) + 1
-        used_mutation[tree.children[0].split] = used_mutation.get(tree.children[0].split, 0) + 1
-        used_mutation[tree.children[1].split] = used_mutation.get(tree.children[1].split, 0) + 1
+        # used_mutation[tree.children[0].split] = used_mutation.get(tree.children[0].split, 0) + 1
+        # used_mutation[tree.children[1].split] = used_mutation.get(tree.children[1].split, 0) + 1
     
     print("-" * 10, "root mutations", "-" * 10)
     for mutation, count in root_mutation.items():
         print(f"Mutation: {mutation[:10]} Used {count} of times")
-    print("-" * 10, "children mutations", "-" * 10)
-    for mutation, count in used_mutation.items():
-        print(f"Mutation: {mutation[:10]} Used {count} of times")
+    # print("-" * 10, "children mutations", "-" * 10)
+    # for mutation, count in used_mutation.items():
+    #     print(f"Mutation: {mutation[:10]} Used {count} of times")
 
-    print(f"Total number of mutation used: {len(used_mutation)}")
+    # print(f"Total number of mutation used: {len(used_mutation)}")
 
 # create a df that only contains mutations that are deemed useful
 # useful is defined as having a lot of mutations that favor one way or the other
 # return df that only contains the mutation useful
-def mutation_limiter(df):
+def mutation_limiter(df, min_score = 10):
     # grabing a lsit of those who do and don't have cancer
     has_cancer = df.iloc[:,0].astype(str).str.startswith("C").to_numpy()
     not_cancer = ~has_cancer
@@ -682,15 +693,12 @@ def mutation_limiter(df):
     has_mutation = df[mutations].to_numpy() == 1
     not_mutation = ~has_mutation
     
-    cancer_score = np.abs((has_mutation & has_cancer[:, None]).sum(axis = 0) - (not_mutation & has_cancer[:, None]).sum(axis = 0))
-    not_cancer_score = np.abs((has_mutation & not_cancer[:, None]). sum(axis = 0) - (not_mutation & not_cancer[:, None]).sum(axis = 0))
-    
-    score = pd.Series(np.abs(cancer_score - not_cancer_score), index = mutations)
-    
+    score = pd.Series(np.abs((has_mutation & has_cancer[:, None]).sum(axis = 0) - (has_mutation & not_cancer[:, None]).sum(axis = 0)), index = mutations)
+       
     score = score.sort_values(ascending = False)
-    
+       
    # remove all scores under a certain value
-    score = score[score >= 35]
+    score = score[score > 10]
 
     label_col = df.columns[0]
     columns = [col for col in score.index.tolist() if col in df.columns]
@@ -698,29 +706,110 @@ def mutation_limiter(df):
 
     return score_df
     
+# same limiter but using proportional values for C and NC
+def proportional_limiter(df, min_score = .12):
+    # grabing a lsit of those who do and don't have cancer
+    has_cancer = df.iloc[:,0].astype(str).str.startswith("C").to_numpy()
+    not_cancer = ~has_cancer
+    mutations = df.columns[1:]
+    
+    has_mutation = df[mutations].to_numpy() == 1
+    not_mutation = ~has_mutation
+    
+    cancer = np.abs((has_mutation & has_cancer[:, None]).sum(axis = 0))
+    none_cancer = np.abs((has_mutation & not_cancer[:, None]).sum(axis = 0))
+    
+    cancer = cancer / has_cancer.sum()
+    none_cancer = none_cancer / not_cancer.sum()
+    
+    score = pd.Series(np.abs(cancer - none_cancer), index = mutations)
+       
+    score = score.sort_values(ascending = False)
+       
+   # remove all scores under a certain value
+    score = score[score > min_score]
 
+    label_col = df.columns[0]
+    columns = [col for col in score.index.tolist() if col in df.columns]
+    score_df = df.loc[:, [label_col] + columns]
+
+    return score_df
+
+# calcualte all gains and remove those who don't have a high enough score
+# return the df that only contains the mutations useful
+def gains_limiter(df, min_score = .03):
+    mutations = df.columns[1:]
+
+    #getting those who have cancer and the mutations to run through to calculate phi
+    has_cancer = df.iloc[:, 0].astype(str).str.startswith("C").to_numpy()
+    not_cancer = ~has_cancer
+    
+    # n(t) n(t, C) N(t, NC)
+    n_t = len(df)
+    n_tC = has_cancer.sum()
+    n_tNC = not_cancer.sum()
+
+    #P(c,t) and P(nc, t) = n(t, NC) / n(t)
+    P_c_t = n_tC / n_t
+    P_nc_t = n_tNC / n_t
+
+    # H(t)
+    H_t = -sum(p * np.log2(p) for p in [P_c_t, P_nc_t] if p > 0)
+
+    #for each mutation, which samples go left / right
+    go_left = df[mutations].to_numpy() == 1
+    go_right = ~go_left
+
+    #n(tL), n(tR)
+    n_tL = go_left.sum(axis=0)
+    n_tR = go_right.sum(axis=0)
+
+    #n(tL,C), n(tL,NC), n(tR,C), n(tR,NC)
+    n_tL_C  = (go_left  & has_cancer[:, None]).sum(axis=0)
+    n_tL_NC = (go_left  & not_cancer[:, None]).sum(axis=0)
+    n_tR_C  = (go_right & has_cancer[:, None]).sum(axis=0)
+    n_tR_NC = (go_right & not_cancer[:, None]).sum(axis=0)
+
+    #PL and PR
+    PL = n_tL / n_t
+    PR = n_tR / n_t
+
+    # P(tl, C) P(tl, NC) P(tR, C) P(tR, NC) = n(tR, NC) / n(tR)
+    p_tL_C = np.divide(n_tL_C, n_tL, out=np.zeros_like(n_tL_C, dtype=float), where=n_tL != 0)
+    p_tL_NC = np.divide(n_tL_NC, n_tL, out=np.zeros_like(n_tL_NC, dtype=float), where=n_tL != 0)
+    p_tR_C = np.divide(n_tR_C, n_tR, out=np.zeros_like(n_tR_C, dtype=float), where=n_tR != 0)
+    p_tR_NC = np.divide(n_tR_NC, n_tR, out=np.zeros_like(n_tR_NC, dtype=float), where=n_tR != 0)
+
+    # H(s, t)
+    H_s_t = PL * entropy(p_tL_C, p_tL_NC) + PR * entropy(p_tR_C, p_tR_NC)
+
+    # gains
+    gains = pd.Series(H_t - H_s_t, index = mutations)
+    gains = gains.sort_values(ascending = False)
+
+    gains = gains[gains > min_score]
+
+    label_col = df.columns[0]
+    columns = [col for col in gains.index.tolist() if col in df.columns]
+    score_df = df.loc[:, [label_col] + columns]
+
+    return score_df
 
 def main():
-    f_stats = [0, 0, 0, 0]
-    phi_stats = [0, 0, 0, 0]
-    H_stats = [0, 0, 0, 0]
-
-    # test_group = ["C1", "C10", "C15","NC5", "NC15"]
-    forest_size = 25
-    # ave_oob = 0
-
+    
+    forest_size = 100
     random.seed(72)
     samples = []
     #loading the cvs into the df
     df = pd.read_csv('mutationu.csv')
 
-    # mask = df.iloc[:, 0].isin(test_group)
-    # test_group_loc = np.flatnonzero(mask).tolist()
-
     for i in range(len(df)):
         samples.append(i)
 
+    # limiters
     df_score = mutation_limiter(df)
+    # df_score = proportional_limiter(df)
+    # df_score = gains_limiter(df)
     
     bsd, oob = boot_strap_data(df_score)
 
@@ -729,31 +818,14 @@ def main():
     for i in range(forest_size):
         # ave_oob += len(oob)
         tree = Node("root", None)
-        tree = forest_build_tree(df_score, tree, bsd, 2)
+        tree = forest_build_tree(df_score, tree, bsd, 15)
         forest.append(tree)
         print("-"*10, "Tree", i + 1, "completed", "-"*10)
 
-    df_forest = []
-    for i in range(forest_size):
-        # ave_oob += len(oob)
-        tree = Node("root", None)
-        tree = forest_build_tree(df_score, tree, bsd, 2)
-        df_forest.append(tree)
-        print("-"*10, "Tree", i + 1, "completed", "-"*10)
-
-    # print("-" * 10, "Test data set", "-" * 10)
-    # forest_stats(df, forest, test_group_loc, True)
     print("-" * 10, "removed df score", "-" * 10)
     print(len(df_score.columns))
     forest_stats(df_score, forest, oob)
-    print("-" * 10, "complete df score", "-" * 10)
-    print(len(df.columns))
-    forest_stats(df, df_forest, oob)
-    
-    # tree_stats(forest)
-
-    # tree_stats(forest)
-    # print(f"average oob size {(ave_oob/forest_size):>.2f}")
+    tree_stats(forest)
 
 if __name__ == "__main__":
     main()
