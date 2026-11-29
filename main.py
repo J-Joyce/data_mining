@@ -654,50 +654,103 @@ def forest_stats(df, forest, oob, print_vote = False):
 def tree_stats(forest):
 
     used_mutation = {}
+    root_mutation = {}
     # adding up how many times each mutation was used
     for tree in forest:
-        used_mutation[tree.split] = used_mutation.get(tree.split, 0) + 1
+        root_mutation[tree.split] = root_mutation.get(tree.split, 0) + 1
         used_mutation[tree.children[0].split] = used_mutation.get(tree.children[0].split, 0) + 1
         used_mutation[tree.children[1].split] = used_mutation.get(tree.children[1].split, 0) + 1
-
+    
+    print("-" * 10, "root mutations", "-" * 10)
+    for mutation, count in root_mutation.items():
+        print(f"Mutation: {mutation[:10]} Used {count} of times")
+    print("-" * 10, "children mutations", "-" * 10)
     for mutation, count in used_mutation.items():
         print(f"Mutation: {mutation[:10]} Used {count} of times")
 
     print(f"Total number of mutation used: {len(used_mutation)}")
+
+# create a df that only contains mutations that are deemed useful
+# useful is defined as having a lot of mutations that favor one way or the other
+# return df that only contains the mutation useful
+def mutation_limiter(df):
+    # grabing a lsit of those who do and don't have cancer
+    has_cancer = df.iloc[:,0].astype(str).str.startswith("C").to_numpy()
+    not_cancer = ~has_cancer
+    mutations = df.columns[1:]
+    
+    has_mutation = df[mutations].to_numpy() == 1
+    not_mutation = ~has_mutation
+    
+    cancer_score = np.abs((has_mutation & has_cancer[:, None]).sum(axis = 0) - (not_mutation & has_cancer[:, None]).sum(axis = 0))
+    not_cancer_score = np.abs((has_mutation & not_cancer[:, None]). sum(axis = 0) - (not_mutation & not_cancer[:, None]).sum(axis = 0))
+    
+    score = pd.Series(np.abs(cancer_score - not_cancer_score), index = mutations)
+    
+    score = score.sort_values(ascending = False)
+    
+   # remove all scores under a certain value
+    score = score[score >= 35]
+
+    label_col = df.columns[0]
+    columns = [col for col in score.index.tolist() if col in df.columns]
+    score_df = df.loc[:, [label_col] + columns]
+
+    return score_df
+    
+
 
 def main():
     f_stats = [0, 0, 0, 0]
     phi_stats = [0, 0, 0, 0]
     H_stats = [0, 0, 0, 0]
 
-    test_group = ["C1", "C10", "C15","NC5", "NC15"]
-    forest_size = 10
-    ave_oob = 0
+    # test_group = ["C1", "C10", "C15","NC5", "NC15"]
+    forest_size = 25
+    # ave_oob = 0
 
     random.seed(72)
     samples = []
     #loading the cvs into the df
     df = pd.read_csv('mutationu.csv')
 
-    mask = df.iloc[:, 0].isin(test_group)
-    test_group_loc = np.flatnonzero(mask).tolist()
+    # mask = df.iloc[:, 0].isin(test_group)
+    # test_group_loc = np.flatnonzero(mask).tolist()
 
     for i in range(len(df)):
         samples.append(i)
 
+    df_score = mutation_limiter(df)
+    
+    bsd, oob = boot_strap_data(df_score)
+
     # creating the forest with a different dataset the whole way 
     forest = []
     for i in range(forest_size):
-        bsd, oob = boot_strap_data(df)
         # ave_oob += len(oob)
         tree = Node("root", None)
-        tree = forest_build_tree(df, tree, bsd, 2)
+        tree = forest_build_tree(df_score, tree, bsd, 2)
         forest.append(tree)
         print("-"*10, "Tree", i + 1, "completed", "-"*10)
 
-    forest_stats(df, forest, test_group_loc, True)
-    print("-" * 10, "New data set", "-" * 10)
-    forest_stats(df, forest, oob)
+    df_forest = []
+    for i in range(forest_size):
+        # ave_oob += len(oob)
+        tree = Node("root", None)
+        tree = forest_build_tree(df_score, tree, bsd, 2)
+        df_forest.append(tree)
+        print("-"*10, "Tree", i + 1, "completed", "-"*10)
+
+    # print("-" * 10, "Test data set", "-" * 10)
+    # forest_stats(df, forest, test_group_loc, True)
+    print("-" * 10, "removed df score", "-" * 10)
+    print(len(df_score.columns))
+    forest_stats(df_score, forest, oob)
+    print("-" * 10, "complete df score", "-" * 10)
+    print(len(df.columns))
+    forest_stats(df, df_forest, oob)
+    
+    # tree_stats(forest)
 
     # tree_stats(forest)
     # print(f"average oob size {(ave_oob/forest_size):>.2f}")
