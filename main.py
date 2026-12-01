@@ -654,11 +654,12 @@ def forest_stats(df, forest, oob, print_vote = False):
                 tn += 1
             else: # has cancer
                 fn += 1
-    stats_forest = evaluate(tp, fp, tn, fn)
-
-    print(f"{'Metric':<20} {'Forest':<10}")
-    for stat in stats_forest:
-        print(f"{stat:<20} {stats_forest[stat]:<10.4f}")
+                
+    return tp, fp, tn, fn
+    # stats_forest = evaluate(tp, fp, tn, fn)
+    # print(f"{'Metric':<20} {'Forest':<10}")
+    # for stat in stats_forest:
+    #     print(f"{stat:<20} {stats_forest[stat]:<10.4f}")
 
 # add up all the times a mutation used
 # print the diction of all mutation used and number of times
@@ -698,7 +699,7 @@ def mutation_limiter(df, min_score = 10):
     score = score.sort_values(ascending = False)
        
    # remove all scores under a certain value
-    score = score[score > 10]
+    score = score[score > min_score]
 
     label_col = df.columns[0]
     columns = [col for col in score.index.tolist() if col in df.columns]
@@ -707,7 +708,7 @@ def mutation_limiter(df, min_score = 10):
     return score_df
     
 # same limiter but using proportional values for C and NC
-def proportional_limiter(df, min_score = .12):
+def proportional_limiter(df, min_score = .1):
     # grabing a lsit of those who do and don't have cancer
     has_cancer = df.iloc[:,0].astype(str).str.startswith("C").to_numpy()
     not_cancer = ~has_cancer
@@ -737,7 +738,7 @@ def proportional_limiter(df, min_score = .12):
 
 # calcualte all gains and remove those who don't have a high enough score
 # return the df that only contains the mutations useful
-def gains_limiter(df, min_score = .03):
+def gains_limiter(df, min_score = .02):
     mutations = df.columns[1:]
 
     #getting those who have cancer and the mutations to run through to calculate phi
@@ -798,6 +799,7 @@ def gains_limiter(df, min_score = .03):
 def main():
     
     forest_size = 100
+    depth = 20
     random.seed(72)
     samples = []
     #loading the cvs into the df
@@ -806,26 +808,71 @@ def main():
     for i in range(len(df)):
         samples.append(i)
 
+    random.shuffle(samples)
+
+    # creating the three groups
+    group_A = samples[:81]
+    group_B = samples[81:162]
+    group_C = samples[162:]
+
     # limiters
-    df_score = mutation_limiter(df)
-    # df_score = proportional_limiter(df)
+    # df_score = mutation_limiter(df)
+    df_score = proportional_limiter(df)
     # df_score = gains_limiter(df)
     
-    bsd, oob = boot_strap_data(df_score)
+    # bsd, oob = boot_strap_data(df_score)
 
     # creating the forest with a different dataset the whole way 
-    forest = []
+    forest_A = []
     for i in range(forest_size):
         # ave_oob += len(oob)
         tree = Node("root", None)
-        tree = forest_build_tree(df_score, tree, bsd, 15)
-        forest.append(tree)
+        tree = forest_build_tree(df_score, tree, group_B + group_C, depth)
+        forest_A.append(tree)
         print("-"*10, "Tree", i + 1, "completed", "-"*10)
 
+    forest_A_stats = forest_stats(df_score, forest_A, group_A)
+    print("-"*10, "Tree A is done", "-"*10, "\n")
+    
+    forest_B = []
+    for i in range(forest_size):
+        # ave_oob += len(oob)
+        tree = Node("root", None)
+        tree = forest_build_tree(df_score, tree, group_A + group_C, depth)
+        forest_B.append(tree)
+        print("-"*10, "Tree", i + 1, "completed", "-"*10)
+
+    forest_B_stats = forest_stats(df_score, forest_B, group_B)
+    print("-"*10, "Tree B is done", "-"*10, "\n")
+
+    forest_C = []
+    for i in range(forest_size):
+        # ave_oob += len(oob)
+        tree = Node("root", None)
+        tree = forest_build_tree(df_score, tree, group_A + group_B, depth)
+        forest_C.append(tree)
+        print("-"*10, "Tree", i + 1, "completed", "-"*10)
+
+    forest_C_stats = forest_stats(df_score, forest_C, group_C)
+    print("-"*10, "Tree C is done", "-"*10, "\n")
+
+    stats = ave(forest_A_stats, forest_B_stats, forest_C_stats)
+    tp = stats[0]
+    fp = stats[1]
+    tn = stats[2]
+    fn = stats[3]
+
+    stats_forest = evaluate(tp, fp, tn, fn)
+    
+
     print("-" * 10, "removed df score", "-" * 10)
-    print(len(df_score.columns))
-    forest_stats(df_score, forest, oob)
-    tree_stats(forest)
+    print(f"Number of mutations: {len(df_score.columns)}")
+    print(f"{'Metric':<20} {'Forest':<10}")
+    for stat in stats_forest:
+        print(f"{stat:<20} {stats_forest[stat]:<10.4f}")
+    # tree_stats(forest_A)
+
+    
 
 if __name__ == "__main__":
     main()
